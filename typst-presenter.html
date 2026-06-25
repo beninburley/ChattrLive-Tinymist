@@ -622,7 +622,7 @@ def hello():
 
       function updateViewModeUI() {
         const present = state.viewMode === "present";
-        $viewToggle.textContent = present ? "Present" : "Document";
+        $viewToggle.textContent = present ? "Document View" : "Present View";
         $viewToggle.title = present
           ? "Switch to document mode"
           : "Switch to present mode";
@@ -687,7 +687,9 @@ def hello():
           div.addEventListener("click", () => {
             if (state.viewMode === "document") {
               state.current = i;
-              const target = $content.querySelector(`.doc-page[data-index="${i}"]`);
+              const target = $content.querySelector(
+                `.doc-page[data-index="${i}"]`,
+              );
               if (target) {
                 target.scrollIntoView({ behavior: "smooth", block: "start" });
               }
@@ -781,7 +783,16 @@ def hello():
         const container = document.createElement("div");
         container.innerHTML = raw;
 
-        const rootSvg = container.querySelector("svg");
+        // Some Typst builds return multiple top-level SVG roots concatenated.
+        // In that case each root is already a page.
+        const topLevelSvgs = Array.from(container.children).filter(
+          (el) => el.tagName && el.tagName.toLowerCase() === "svg",
+        );
+        if (topLevelSvgs.length > 1) {
+          return topLevelSvgs.map((svg) => svg.outerHTML);
+        }
+
+        const rootSvg = topLevelSvgs[0] || container.querySelector("svg");
         if (!rootSvg) return [raw];
 
         // typst.ts wraps pages as: <svg><svg data-typst-page="N">...</svg></svg>
@@ -810,6 +821,47 @@ def hello():
               clone.insertBefore(rootDefs.cloneNode(true), clone.firstChild);
             }
             return clone.outerHTML;
+          });
+        }
+
+        // Some outputs store pages as non-SVG wrappers (often <g>) under one root.
+        const pageWrappers = Array.from(rootSvg.children).filter((el) => {
+          const tag = (el.tagName || "").toLowerCase();
+          if (tag === "defs") return false;
+          const cls = (el.getAttribute("class") || "").split(/\s+/);
+          return (
+            el.hasAttribute("data-typst-page") || cls.includes("typst-page")
+          );
+        });
+        if (pageWrappers.length > 1) {
+          const viewBox = (rootSvg.getAttribute("viewBox") || "").trim();
+          const nums = viewBox.split(/\s+/).map(Number);
+
+          // Typical Typst combined output stacks pages vertically in one root viewBox.
+          // Slice that viewBox into per-page windows so present mode shows one page.
+          if (nums.length === 4 && nums.every(Number.isFinite) && nums[3] > 0) {
+            const [x, y, w, h] = nums;
+            const pageH = h / pageWrappers.length;
+            return pageWrappers.map((_, i) => {
+              const out = rootSvg.cloneNode(true);
+              out.setAttribute("viewBox", `${x} ${y + pageH * i} ${w} ${pageH}`);
+              return out.outerHTML;
+            });
+          }
+
+          // Fallback if no valid root viewBox is available.
+          const ns = "http://www.w3.org/2000/svg";
+          const rootDefs = rootSvg.querySelector(":scope > defs");
+          return pageWrappers.map((wrapper) => {
+            const out = document.createElementNS(ns, "svg");
+            for (const attr of rootSvg.attributes) {
+              out.setAttribute(attr.name, attr.value);
+            }
+            if (rootDefs) {
+              out.appendChild(rootDefs.cloneNode(true));
+            }
+            out.appendChild(wrapper.cloneNode(true));
+            return out.outerHTML;
           });
         }
 
