@@ -395,7 +395,8 @@
       }
 
       /* strip toggle button */
-      #strip-toggle {
+      #strip-toggle,
+      #view-toggle {
         background: none;
         border: 1px solid var(--border);
         border-radius: 6px;
@@ -407,9 +408,50 @@
           border-color 0.15s,
           color 0.15s;
       }
-      #strip-toggle:hover {
+      #strip-toggle:hover,
+      #view-toggle:hover {
         border-color: var(--accent);
         color: var(--accent);
+      }
+
+      #slide-content.doc-mode {
+        width: min(1100px, 100%);
+        max-width: 100%;
+        max-height: 100%;
+        height: 100%;
+        overflow: auto;
+        display: block;
+        box-shadow: none;
+        border-radius: 0;
+        background: transparent;
+        padding: 6px;
+      }
+
+      #slide-content.doc-mode svg {
+        max-height: none;
+      }
+
+      #doc-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .doc-page {
+        position: relative;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: #0f1117;
+      }
+
+      .doc-page-num {
+        position: absolute;
+        top: 6px;
+        right: 8px;
+        font-size: 10px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
       }
     </style>
   </head>
@@ -455,6 +497,7 @@
         </svg>
       </button>
 
+      <button id="view-toggle" title="Switch view mode">Present</button>
       <button id="strip-toggle">Slides ▾</button>
       <span id="kbd-hint">← →</span>
     </div>
@@ -498,6 +541,7 @@
       const state = {
         svgs: [], // one SVG string per page/slide
         current: 0, // 0-indexed
+        viewMode: "present", // "present" | "document"
         typstReady: false,
         cmReady: false,
         compileTimer: null,
@@ -563,16 +607,56 @@ def hello():
       const $placeholder = document.getElementById("slide-placeholder");
       const $errorBox = document.getElementById("error-box");
       const $strip = document.getElementById("strip-wrap");
+      const $viewToggle = document.getElementById("view-toggle");
 
       function setStatus(text, cls) {
         $status.textContent = text;
         $status.className = cls ? `${cls}` : "";
       }
 
+      function setActiveThumb(idx) {
+        document.querySelectorAll(".thumb").forEach((t, i) => {
+          t.classList.toggle("active", i === idx);
+        });
+      }
+
+      function updateViewModeUI() {
+        const present = state.viewMode === "present";
+        $viewToggle.textContent = present ? "Present" : "Document";
+        $viewToggle.title = present
+          ? "Switch to document mode"
+          : "Switch to present mode";
+        $content.classList.toggle("doc-mode", !present);
+      }
+
+      function renderDocumentView() {
+        const html = state.svgs
+          .map(
+            (svg, i) =>
+              `<section class="doc-page" data-index="${i}"><span class="doc-page-num">${i + 1}</span>${svg}</section>`,
+          )
+          .join("");
+
+        $content.innerHTML = `<div id="doc-stack">${html}</div>`;
+        $content.style.display = "block";
+        $placeholder.style.display = "none";
+        $counter.textContent = `All / ${state.svgs.length}`;
+        $btnPrev.disabled = true;
+        $btnNext.disabled = true;
+        setActiveThumb(state.current);
+      }
+
       function showSlide(idx) {
         if (!state.svgs.length) return;
         idx = Math.max(0, Math.min(state.svgs.length - 1, idx));
         state.current = idx;
+
+        updateViewModeUI();
+
+        if (state.viewMode === "document") {
+          renderDocumentView();
+          return;
+        }
 
         $content.innerHTML = state.svgs[idx];
         $content.style.display = "flex";
@@ -581,11 +665,7 @@ def hello():
         $counter.textContent = `${idx + 1} / ${state.svgs.length}`;
         $btnPrev.disabled = idx === 0;
         $btnNext.disabled = idx === state.svgs.length - 1;
-
-        // update strip active
-        document.querySelectorAll(".thumb").forEach((t, i) => {
-          t.classList.toggle("active", i === idx);
-        });
+        setActiveThumb(idx);
       }
 
       function buildStrip() {
@@ -604,7 +684,18 @@ def hello():
           num.className = "thumb-num";
           num.textContent = i + 1;
           div.appendChild(num);
-          div.addEventListener("click", () => showSlide(i));
+          div.addEventListener("click", () => {
+            if (state.viewMode === "document") {
+              state.current = i;
+              const target = $content.querySelector(`.doc-page[data-index="${i}"]`);
+              if (target) {
+                target.scrollIntoView({ behavior: "smooth", block: "start" });
+              }
+              setActiveThumb(i);
+              return;
+            }
+            showSlide(i);
+          });
           $strip.appendChild(div);
         });
       }
@@ -615,10 +706,16 @@ def hello():
 
       document.addEventListener("keydown", (e) => {
         if (e.target.classList.contains("cm-content")) return; // let editor handle
+        if (state.viewMode !== "present") return;
         if (e.key === "ArrowRight" || e.key === "ArrowDown")
           showSlide(state.current + 1);
         if (e.key === "ArrowLeft" || e.key === "ArrowUp")
           showSlide(state.current - 1);
+      });
+
+      $viewToggle.addEventListener("click", () => {
+        state.viewMode = state.viewMode === "present" ? "document" : "present";
+        showSlide(state.current);
       });
 
       // strip toggle
@@ -693,6 +790,21 @@ def hello():
         if (pages.length > 0) {
           const rootDefs = rootSvg.querySelector(":scope > defs");
           return Array.from(pages).map((page) => {
+            const clone = page.cloneNode(true);
+            if (rootDefs && !clone.querySelector(":scope > defs")) {
+              clone.insertBefore(rootDefs.cloneNode(true), clone.firstChild);
+            }
+            return clone.outerHTML;
+          });
+        }
+
+        // Some builds emit one wrapper <svg> with each page as direct child <svg>.
+        const directChildPages = Array.from(rootSvg.children).filter(
+          (el) => el.tagName && el.tagName.toLowerCase() === "svg",
+        );
+        if (directChildPages.length > 1) {
+          const rootDefs = rootSvg.querySelector(":scope > defs");
+          return directChildPages.map((page) => {
             const clone = page.cloneNode(true);
             if (rootDefs && !clone.querySelector(":scope > defs")) {
               clone.insertBefore(rootDefs.cloneNode(true), clone.firstChild);
